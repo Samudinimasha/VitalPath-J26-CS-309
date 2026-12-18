@@ -9,6 +9,7 @@ Decision pipeline for one connection attempt:
   2. Factors       compute C, F, H, B, R (each 0.0-1.0) and T
   3. Identity gate C or F hard fail (forged/expired/revoked
                    cert, cloned hardware)                -> BLOCKED
+     Health floor  H < 0.35 (device unfit to send clinical data) -> BLOCKED
      Behaviour     B < 0.70, or any B check at 0, caps FULL_TRUST at
                    CONDITIONAL (never blocks)
   4. Tiers         T >= 0.80 FULL_TRUST
@@ -172,6 +173,17 @@ class TrustEngine:
             d.tier = "BLOCKED"
             d.gate = "CERTIFICATE" if c.hard_fail else "FINGERPRINT"
             d.alert = True
+            return self._log(d)
+
+        # 3a. Health floor - a genuine but failing device is not fit to send vitals.
+        #     Identity-valid devices never fall below T = 0.60 on their own (C + F = 0.55),
+        #     so this rule, not the score, is what blocks them.
+        if h_score < config.H_FLOOR:
+            d.tier = "BLOCKED"
+            d.gate = "HEALTH"
+            d.alert = True
+            d.reasons.append(f"H: BELOW HEALTH FLOOR ({h_score:.2f} < {config.H_FLOOR})")
+            d.recheck_after_s = config.RECHECK_INTERVAL_S.get("CONDITIONAL")
             return self._log(d)
 
         # 3b. Behaviour downgrade - an anomalous stream cannot keep full trust:

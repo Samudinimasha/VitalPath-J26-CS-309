@@ -19,6 +19,9 @@ Trusted Device Score: `T = 0.30C + 0.25F + 0.20H + 0.15B + 0.10R`
 | **R** Historical reputation from the decision log (decay-weighted) | Done |
 | Behaviour downgrade (B < 0.70 or a failed B check caps at CONDITIONAL) | Done |
 | Demo website on the real engine (`web/server.py`), computed B and R | Done |
+| Health floor (H < 0.35 blocks a genuine but failing device) | Done |
+| Evaluation: 2,000 attempts, baselines, threshold/weight sweeps (`eval/`) | Done |
+| Per-device scoring trace (`explain.py`, website Device scoring tab) | Done |
 | Shared scenario simulator (fleet, 7-day history, 13 TAF scenarios) | Done |
 
 ## Run (WSL2 Ubuntu)
@@ -28,7 +31,9 @@ python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 bash pki/setup_ca.sh                       # build CA, certs, CRL, attacker certs
 python3 demo.py                            # full pipeline, 13 scenarios
-python3 -m unittest discover -s tests -v   # 57 tests
+python3 -m unittest discover -s tests -v   # 58 tests
+python3 explain.py                         # how each device's score comes from its status
+python3 eval/run_evaluation.py             # evaluation + threshold evidence -> eval/results/
 python3 web/server.py                      # demo website -> http://localhost:8000
 ```
 
@@ -49,7 +54,12 @@ trust/simulation.py          Fleet, enrolment, 7-day history, TAF scenarios
 demo.py                      Full scenario demo (legitimate / degraded / compromised / cloned)
 demo_day1.py                 Certificate-factor-only demo
 web/server.py, web/index.html  Demo website (live Python engine, or browser copy offline)
-tests/                       57 unit tests
+trust/explain.py             Step-by-step scoring trace (status -> rule -> score)
+explain.py                   Trace for every device in a typical status
+eval/population.py           10 device-status classes, randomised attempts
+eval/run_evaluation.py       Accuracy, baselines, sweeps, latency, 8 figures
+eval/THRESHOLDS.md           Evidence for every threshold (PP2), with sources
+tests/                       58 unit tests
 ```
 
 ## Design decision: identity gates
@@ -106,3 +116,20 @@ severity-weighted (an identity-gate event = 24 good hours), half-life
 attempt on an ID, R is capped at 0.50: its credentials may be stolen.
 
 `pki/out/` contains private keys for test devices only. It is git-ignored.
+
+## Health floor
+
+With a valid identity (C = F = 1) a device scores at least 0.55 + 0.10R even
+when H = B = 0, so the 0.60 tier can never block a genuine but failing
+device. If H < 0.35 the device is BLOCKED (gate HEALTH, alert raised): its
+readings are not reliable enough to reach clinicians. The evaluation puts
+failing devices at H 0.09-0.30 and degraded ones at H 0.49-0.88. A failing
+battery is not an attack, so in R it counts as an ordinary blocked hour, not
+an identity incident.
+
+## Evaluation and threshold evidence
+
+`python3 eval/run_evaluation.py` runs 2,000 connection attempts across ten
+device-status classes and writes `eval/results/`. Full engine: 99.6% decision
+accuracy, 0% unsafe devices admitted, 0% genuine devices blocked, median
+decision time 3.6 ms. Every threshold is justified in `eval/THRESHOLDS.md`.

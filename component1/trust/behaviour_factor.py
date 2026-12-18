@@ -75,6 +75,7 @@ class BehaviourResult:
     score: float
     parts: dict = field(default_factory=dict)
     reasons: list = field(default_factory=list)
+    measures: dict = field(default_factory=dict)   # the raw values each sub-score came from
 
 
 def _intervals(packets):
@@ -168,7 +169,12 @@ def evaluate_behaviour(baseline: Baseline | None,
         reasons.append(f"SEQUENCE_ANOMALY gaps={missing} dup={dup} out_of_order={ooo}")
     if parts["schema"] < 1:
         reasons.append(f"SCHEMA_MISMATCH {schema_frac:.0%} of packets carry unexpected fields")
-    return BehaviourResult(round(score, 4), parts, reasons or ["CONSISTENT_WITH_BASELINE"])
+    measures = {"packets": n, "mean_interval": mean_iv, "rate_dev": rate_dev,
+                "jitter_ratio": jitter_ratio, "size_out": size_out, "gap_frac": gap_frac,
+                "reuse_frac": reuse_frac, "schema_frac": schema_frac,
+                "missing": missing, "dup": dup, "ooo": ooo}
+    return BehaviourResult(round(score, 4), parts, reasons or ["CONSISTENT_WITH_BASELINE"],
+                           measures)
 
 
 class BaselineStore:

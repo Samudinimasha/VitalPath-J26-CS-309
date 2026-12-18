@@ -152,6 +152,7 @@ details summary{cursor:pointer;font-weight:600;font-size:.86rem}
 .kv dt{color:var(--muted)}
 .kv dd{margin:0;font-family:var(--f-mono);word-break:break-all}
 .stat{display:flex;flex-direction:column;gap:2px}
+td.lo{color:var(--crit);font-weight:600}
 .stat .big{font-size:1.9rem}
 .cmd{font-family:var(--f-mono);font-size:.8rem;background:var(--sunk);border:1px solid var(--line);border-radius:5px;padding:10px 12px;white-space:pre;overflow-x:auto;margin:0}
 .toast{position:fixed;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));background:var(--ink);color:var(--bg);padding:9px 14px;border-radius:5px;font-size:.84rem;z-index:20;max-width:min(400px,calc(100vw - 32px))}
@@ -177,6 +178,8 @@ details summary{cursor:pointer;font-weight:600;font-size:.86rem}
       <button class="tab" role="tab" data-v="scenarios">Scenarios</button>
       <button class="tab" role="tab" data-v="clone">Clone attack</button>
       <button class="tab" role="tab" data-v="log">Decision log</button>
+      <button class="tab" role="tab" data-v="scoring">Device scoring</button>
+      <button class="tab" role="tab" data-v="evidence">Threshold evidence</button>
       <button class="tab" role="tab" data-v="tests">Tests</button>
     </nav>
   </div>
@@ -202,7 +205,7 @@ details summary{cursor:pointer;font-weight:600;font-size:.86rem}
     <div class="flow">
       <div><span class="sn">1 · ADL GATE</span><h3>Registered?</h3><p>Device ID must be on the Authorised Device List and active. Otherwise REJECTED, never scored.</p></div>
       <div><span class="sn">2 · FACTORS</span><h3>C, F, H, B, R</h3><p>Each factor is scored 0.0 to 1.0 and combined into T with fixed weights.</p></div>
-      <div><span class="sn">3 · IDENTITY GATE</span><h3>Hard failures</h3><p>Forged, expired, revoked or wrong-identity certificate, or cloned hardware, blocks the device whatever T says. An anomalous stream (B &lt; 0.70, or any B check at 0) caps full trust at conditional.</p></div>
+      <div><span class="sn">3 · IDENTITY GATE</span><h3>Hard failures</h3><p>Forged, expired, revoked or wrong-identity certificate, or cloned hardware, blocks the device whatever T says. A genuine device with health H below 0.35 is blocked (not fit to send vitals). An anomalous stream (B &lt; 0.70, or any B check at 0) caps full trust at conditional.</p></div>
       <div><span class="sn">4 · TIER</span><h3>Graduated access</h3><p>Full trust, conditional with monitoring, or blocked. Every decision is written to trust_decisions.</p></div>
     </div>
   </div>
@@ -246,7 +249,9 @@ details summary{cursor:pointer;font-weight:600;font-size:.86rem}
         <tr><td>B behavioural consistency against the enrolled transmission baseline</td><td><span class="chip c-ok">DONE</span></td></tr>
         <tr><td>R historical reputation from the decision log</td><td><span class="chip c-ok">DONE</span></td></tr>
         <tr><td>Behaviour downgrade (B &lt; 0.70 or a failed B check caps at CONDITIONAL)</td><td><span class="chip c-ok">DONE</span></td></tr>
-        <tr><td>57 unit tests</td><td><span class="chip c-ok">PASSING</span></td></tr>
+        <tr><td>Health floor (H &lt; 0.35 blocks a failing device)</td><td><span class="chip c-ok">DONE</span></td></tr>
+        <tr><td>Evaluation: 2,000 attempts, baselines, threshold and weight sweeps (eval/)</td><td><span class="chip c-ok">DONE</span></td></tr>
+        <tr><td>58 unit tests</td><td><span class="chip c-ok">PASSING</span></td></tr>
       </tbody></table></div>
     </div>
     <div class="panel">
@@ -408,12 +413,43 @@ python3 web/server.py       # this website on the real engine
   </div>
 </section>
 
+<!-- DEVICE SCORING -->
+<section class="view" id="v-scoring" hidden>
+  <div class="viewhead">
+    <div class="eyebrow">trust/explain.py · python3 explain.py</div>
+    <h2>How each device's score comes from its status</h2>
+    <p>Pick a device in a typical status. Every step shows the raw status the gateway observed, the rule applied to it (numbers from trust/config.py), the sub-scores, the factor's weighted share of T, and then each gate in order.</p>
+  </div>
+  <div class="panel">
+    <div class="panel-h"><h3>Device and status</h3><span class="eyebrow" id="spNote"></span></div>
+    <div class="row" id="spPick"></div>
+  </div>
+  <div id="spOut"></div>
+</section>
+
+<!-- THRESHOLD EVIDENCE -->
+<section class="view" id="v-evidence" hidden>
+  <div class="viewhead">
+    <div class="eyebrow">eval/run_evaluation.py · eval/results/</div>
+    <h2>Evidence for the thresholds</h2>
+    <p>Thousands of simulated connection attempts across ten device-status classes. What counts as the correct decision for each class is fixed before the run; the engine never sees the label. The charts show where each class lands and how accuracy changes if a threshold or weight is moved.</p>
+  </div>
+  <div class="panel">
+    <div class="panel-h"><h3 id="evdHead">Results</h3><button class="btn" id="evdRun" type="button">Re-run evaluation</button><span class="eyebrow" id="evdStat"></span></div>
+    <div class="grid g3" id="evdStats"></div>
+  </div>
+  <div class="panel"><div class="panel-h"><h3>Why each threshold has its value</h3></div><div class="tw"><table><thead><tr><th>Threshold</th><th class="n">Value</th><th>Evidence from the evaluation</th></tr></thead><tbody id="evdWhy"></tbody></table></div></div>
+  <div class="panel"><div class="panel-h"><h3>Each rule's contribution (same attempts)</h3></div><div class="tw"><table><thead><tr><th>Approach</th><th class="n">Accuracy</th><th class="n">Unsafe admitted</th><th class="n">Genuine blocked</th><th class="n">Anomalies at full trust</th></tr></thead><tbody id="evdBase"></tbody></table></div></div>
+  <div class="panel"><div class="panel-h"><h3>Decisions per device-status class</h3></div><div class="tw"><table><thead><tr><th>Status class</th><th>Correct decision</th><th class="n">Full trust</th><th class="n">Conditional</th><th class="n">Blocked</th><th class="n">Rejected</th></tr></thead><tbody id="evdConf"></tbody></table></div></div>
+  <div id="evdFigs" class="grid g2"></div>
+</section>
+
 <!-- TESTS -->
 <section class="view" id="v-tests" hidden>
   <div class="viewhead">
     <div class="eyebrow">python3 -m unittest discover -s tests -v</div>
     <h2>Unit tests</h2>
-    <p>57 tests across the certificate factor, fingerprint, health, behaviour, reputation, tiers and the full engine.</p>
+    <p>58 tests across the certificate factor, fingerprint, health, behaviour, reputation, tiers and the full engine.</p>
   </div>
   <div class="panel">
     <div class="panel-h"><h3 id="tsHead">Results</h3><button class="btn primary" id="tsRun" type="button">Run tests now</button><span class="eyebrow" id="tsStat"></span></div>
@@ -495,8 +531,8 @@ const TESTS = {
   test_forged_cert_blocked_by_certificate_gate:"A forged certificate is blocked by the certificate gate",
   test_json_message:"The decision message for Components 2 and 4 is valid JSON",
   test_legitimate_full_trust:"A legitimate device gets full trust",
-  test_low_score_blocked_with_alert:"T below 0.60 blocks the device and raises an alert",
-  test_missing_health_report_scores_zero:"No health report means H = 0",
+  test_low_score_blocked_with_alert:"Several soft problems at once push T below 0.60: blocked by the score, with an alert",
+  test_missing_health_report_scores_zero:"No health report means H = 0, which is below the health floor: blocked",
   test_revoked_blocked:"A revoked device is blocked by the certificate gate",
   test_unknown_rejected_without_scoring:"An unknown device is rejected and T is never computed",
   test_full_match:"Matching hardware ID and MAC give F = 1.0",
@@ -535,16 +571,17 @@ const TESTS = {
   test_score_blocks_weigh_more_than_good_hours:"One blocked hour outweighs one good hour",
   test_single_failed_b_check_also_downgrades:"A flood or oversized packets fail one B check completely and are capped at CONDITIONAL",
   test_reused_sequence_numbers_are_strict_gaps_are_lenient:"One lost packet costs nothing; re-sent sequence numbers fail the sequence check",
+  test_failing_device_blocked_by_health_floor:"A genuine but failing device scores T above 0.60, yet the health floor blocks it",
   test_worst_outcome_in_bucket_wins:"A gate event inside an hour of good checks is not hidden",
 };
 const TEST_GROUPS = {TestCertificateFactor:"Certificate factor (C)", TestFingerprint:"Fingerprint (F)", TestHealth:"Health (H)", TestBehaviour:"Behaviour (B)", TestBaselineStore:"Behaviour baselines (B)", TestReputation:"Reputation (R)", TestEngineHistory:"Reputation end to end (R)", TestTiers:"Tiers and weights", TestEngine:"Trust engine"};
-const RECORDED_RUN = {ran:57, seconds:0.35, ok:true, results:[
-  ["test_adapt_is_slow","TestBaselineStore"],["test_adapt_never_changes_schema","TestBaselineStore"],["test_roundtrip","TestBaselineStore"],["test_baseline_needs_enough_packets","TestBehaviour"],["test_baselines_learned_for_all_profiles","TestBehaviour"],["test_every_attack_mode_lowers_b","TestBehaviour"],["test_impersonation_by_every_other_type","TestBehaviour"],["test_mode_hits_the_right_sub_score","TestBehaviour"],["test_no_baseline_and_no_data","TestBehaviour"],["test_normal_window_is_fully_consistent","TestBehaviour"],["test_reused_sequence_numbers_are_strict_gaps_are_lenient","TestBehaviour"],["test_reputation_follows_history","TestEngineHistory"],["test_future_decisions_excluded","TestReputation"],["test_gate_incident_caps_and_then_recovers","TestReputation"],["test_good_history_rises_toward_one","TestReputation"],["test_new_device_gets_prior","TestReputation"],["test_old_events_outside_window_ignored","TestReputation"],["test_rechecks_in_one_hour_count_once","TestReputation"],["test_same_second_event_counts","TestReputation"],["test_score_blocks_weigh_more_than_good_hours","TestReputation"],["test_worst_outcome_in_bucket_wins","TestReputation"],["test_cert_reuse_across_devices_is_hard_fail","TestCertificateFactor"],["test_expired_is_hard_fail","TestCertificateFactor"],["test_forged_clone_is_hard_fail","TestCertificateFactor"],["test_malformed_cert","TestCertificateFactor"],["test_near_expiry_is_penalised_not_blocked","TestCertificateFactor"],["test_revoked_is_hard_fail","TestCertificateFactor"],["test_suspended_device_rejected_by_adl","TestCertificateFactor"],["test_unknown_device_rejected_by_adl","TestCertificateFactor"],["test_valid_cert_becomes_hard_fail_after_expiry","TestCertificateFactor"],["test_valid_cert_scores_one","TestCertificateFactor"],["test_all_factors_in_range","TestEngine"],["test_behaviour_downgrade_caps_full_trust","TestEngine"],["test_clone_blocked_although_score_is_conditional","TestEngine"],["test_decisions_logged","TestEngine"],["test_degraded_conditional_with_flags","TestEngine"],["test_forged_cert_blocked_by_certificate_gate","TestEngine"],["test_json_message","TestEngine"],["test_legitimate_full_trust","TestEngine"],["test_low_score_blocked_with_alert","TestEngine"],["test_missing_health_report_scores_zero","TestEngine"],["test_no_telemetry_window_gives_neutral_b","TestEngine"],["test_revoked_blocked","TestEngine"],["test_single_failed_b_check_also_downgrades","TestEngine"],["test_unknown_rejected_without_scoring","TestEngine"],["test_full_match","TestFingerprint"],["test_hwid_mismatch_is_hard_fail","TestFingerprint"],["test_identity_swap_names_real_owner","TestFingerprint"],["test_mac_changed_is_soft","TestFingerprint"],["test_missing_fingerprint","TestFingerprint"],["test_battery_boundaries","TestHealth"],["test_dead_device_near_zero","TestHealth"],["test_degradation_is_monotonic","TestHealth"],["test_firmware_comparison_is_numeric","TestHealth"],["test_healthy_is_one","TestHealth"],["test_threshold_boundaries","TestTiers"],["test_weights_sum_to_one","TestTiers"]].map(([name, cls]) => ({name, cls, status:"ok"}))};
+const RECORDED_RUN = {ran:58, seconds:0.45, ok:true, results:[
+  ["test_adapt_is_slow","TestBaselineStore"],["test_adapt_never_changes_schema","TestBaselineStore"],["test_roundtrip","TestBaselineStore"],["test_baseline_needs_enough_packets","TestBehaviour"],["test_baselines_learned_for_all_profiles","TestBehaviour"],["test_every_attack_mode_lowers_b","TestBehaviour"],["test_impersonation_by_every_other_type","TestBehaviour"],["test_mode_hits_the_right_sub_score","TestBehaviour"],["test_no_baseline_and_no_data","TestBehaviour"],["test_normal_window_is_fully_consistent","TestBehaviour"],["test_reused_sequence_numbers_are_strict_gaps_are_lenient","TestBehaviour"],["test_reputation_follows_history","TestEngineHistory"],["test_future_decisions_excluded","TestReputation"],["test_gate_incident_caps_and_then_recovers","TestReputation"],["test_good_history_rises_toward_one","TestReputation"],["test_new_device_gets_prior","TestReputation"],["test_old_events_outside_window_ignored","TestReputation"],["test_rechecks_in_one_hour_count_once","TestReputation"],["test_same_second_event_counts","TestReputation"],["test_score_blocks_weigh_more_than_good_hours","TestReputation"],["test_worst_outcome_in_bucket_wins","TestReputation"],["test_cert_reuse_across_devices_is_hard_fail","TestCertificateFactor"],["test_expired_is_hard_fail","TestCertificateFactor"],["test_forged_clone_is_hard_fail","TestCertificateFactor"],["test_malformed_cert","TestCertificateFactor"],["test_near_expiry_is_penalised_not_blocked","TestCertificateFactor"],["test_revoked_is_hard_fail","TestCertificateFactor"],["test_suspended_device_rejected_by_adl","TestCertificateFactor"],["test_unknown_device_rejected_by_adl","TestCertificateFactor"],["test_valid_cert_becomes_hard_fail_after_expiry","TestCertificateFactor"],["test_valid_cert_scores_one","TestCertificateFactor"],["test_all_factors_in_range","TestEngine"],["test_behaviour_downgrade_caps_full_trust","TestEngine"],["test_clone_blocked_although_score_is_conditional","TestEngine"],["test_decisions_logged","TestEngine"],["test_degraded_conditional_with_flags","TestEngine"],["test_failing_device_blocked_by_health_floor","TestEngine"],["test_forged_cert_blocked_by_certificate_gate","TestEngine"],["test_json_message","TestEngine"],["test_legitimate_full_trust","TestEngine"],["test_low_score_blocked_with_alert","TestEngine"],["test_missing_health_report_scores_zero","TestEngine"],["test_no_telemetry_window_gives_neutral_b","TestEngine"],["test_revoked_blocked","TestEngine"],["test_single_failed_b_check_also_downgrades","TestEngine"],["test_unknown_rejected_without_scoring","TestEngine"],["test_full_match","TestFingerprint"],["test_hwid_mismatch_is_hard_fail","TestFingerprint"],["test_identity_swap_names_real_owner","TestFingerprint"],["test_mac_changed_is_soft","TestFingerprint"],["test_missing_fingerprint","TestFingerprint"],["test_battery_boundaries","TestHealth"],["test_dead_device_near_zero","TestHealth"],["test_degradation_is_monotonic","TestHealth"],["test_firmware_comparison_is_numeric","TestHealth"],["test_healthy_is_one","TestHealth"],["test_threshold_boundaries","TestTiers"],["test_weights_sum_to_one","TestTiers"]].map(([name, cls]) => ({name, cls, status:"ok"}))};
 
 /* ---------------- browser engine: same rules as trust/*.py ---------------- */
 const CFG = {W:{C:0.30,F:0.25,H:0.20,B:0.15,R:0.10}, FULL:0.80, COND:0.60, RECHECK:{FULL_TRUST:300, CONDITIONAL:60}, MON:0.80, F_MAC:0.60,
   HW:{battery:0.30, sensor_errors:0.30, firmware:0.20, heartbeat:0.20}, MIN_FW:"2.1.0", FW_OLD:0.40, RENEWAL:30,
-  BW:{rate:0.25, jitter:0.15, payload:0.20, sequence:0.20, schema:0.20}, B_DOWN:0.70, B_DOWN_ZERO:true,
+  BW:{rate:0.25, jitter:0.15, payload:0.20, sequence:0.20, schema:0.20}, B_DOWN:0.70, B_DOWN_ZERO:true, H_FLOOR:0.35,
   R:{WINDOW_D:30, HALF_D:3, PRIOR:0.80, PRIOR_W:3, INC_H:24, CAP:0.50,
      OUT:{FULL_TRUST:[1.0,1], CONDITIONAL:[0.6,1], BLOCKED:[0.2,3], REJECTED:[0.0,3], GATE:[0.0,24]}}};
 // Offline mode only: typical B results per stream mode, recorded from trust/behaviour_factor.py.
@@ -649,6 +686,8 @@ const Local = {
       reasons:[...c.reasons.map(x => "C: " + x), ...f.reasons.map(x => "F: " + x), ...h.reasons.map(x => "H: " + x),
                ...b.reasons.map(x => "B: " + x), ...rp.reasons.map(x => "R: " + x)], detail:{c, f, h, b, r:rp}};
     if (c.hard || f.hard){ d.tier = "BLOCKED"; d.gate = c.hard ? "CERTIFICATE" : "FINGERPRINT"; d.alert = true; return this._log(d); }
+    if (h.score < CFG.H_FLOOR){ d.tier = "BLOCKED"; d.gate = "HEALTH"; d.alert = true; d.recheck_after_s = CFG.RECHECK.CONDITIONAL;
+      d.reasons.push(`H: BELOW HEALTH FLOOR (${h.score.toFixed(2)} < ${CFG.H_FLOOR})`); return this._log(d); }
     const failed = b.parts ? Object.keys(b.parts).filter(k => b.parts[k] === 0) : [];
     if (d.tier === "FULL_TRUST" && (b.score < CFG.B_DOWN || (CFG.B_DOWN_ZERO && failed.length))){
       d.tier = "CONDITIONAL"; d.gate = "BEHAVIOUR";
@@ -772,7 +811,9 @@ function showDecision(d){
        <li class="skip"><span class="dot">–</span><div><span class="t">4 · Tier</span><div class="d">not reached</div></div></li>`
     : `<li class="pass"><span class="dot">✓</span><div><span class="t">1 · ADL gate</span><div class="d">REGISTERED</div></div></li>
        <li class="pass"><span class="dot">✓</span><div><span class="t">2 · Factors</span><div class="d">C ${f2(F.C)} · F ${f2(F.F)} · H ${f3(F.H)} · B ${f2(F.B)} · R ${f2(F.R)}</div></div></li>
-       ${d.gate === "BEHAVIOUR"
+       ${d.gate === "HEALTH"
+         ? `<li class="fail"><span class="dot">✕</span><div><span class="t">3 · Gates</span><div class="d">identity fine, but health H ${f3(F.H)} &lt; ${CFG.H_FLOOR}: health floor blocks the device</div></div></li>`
+         : d.gate === "BEHAVIOUR"
          ? `<li class="warn"><span class="dot">!</span><div><span class="t">3 · Gates</span><div class="d">no identity failure, but the stream is anomalous (B ${f2(F.B)}${F.B < CFG.B_DOWN ? " &lt; " + CFG.B_DOWN : ", a B check failed completely"}): behaviour downgrade caps the device at CONDITIONAL</div></div></li>`
          : `<li class="${d.gate ? "fail" : "pass"}"><span class="dot">${d.gate ? "✕" : "✓"}</span><div><span class="t">3 · Identity gate</span><div class="d">${d.gate ? d.gate + " hard failure: blocked regardless of T" : "no certificate or fingerprint hard failure"}</div></div></li>`}
        <li class="${cls === "ok" ? "pass" : cls === "warn" ? "warn" : "fail"}"><span class="dot">${cls === "ok" ? "✓" : "!"}</span><div><span class="t">4 · Tier</span><div class="d">T alone: ${d.score_tier} → final: ${d.tier}</div></div></li>`;
@@ -886,14 +927,90 @@ async function runTests(){
   finally { b.disabled = false; }
 }
 
+/* ---------------- Device scoring (trust/explain.py) ---------------- */
+// Same typical statuses as FLEET_STATUS in explain.py
+const SP = [
+  ["ECG-01 · healthy, normal traffic", C("ECG-01","devices/ECG-01.crt","02:1a:7c:00:00:01","HWID-ECG-7731","HEALTHY","normal")],
+  ["SPO2-02 · network card replaced (new MAC)", C("SPO2-02","devices/SPO2-02.crt","02:1a:7c:00:00:99","HWID-SPO-2214","HEALTHY","normal")],
+  ["BP-03 · certificate expired", C("BP-03","devices/BP-03.crt","02:1a:7c:00:00:03","HWID-NBP-9902","HEALTHY","normal")],
+  ["HR-04 · certificate revoked", C("HR-04","devices/HR-04.crt","02:1a:7c:00:00:04","HWID-HRS-4410","HEALTHY","normal")],
+  ["RR-05 · degraded", C("RR-05","devices/RR-05.crt","02:1a:7c:00:00:05","HWID-RRS-5521","DEGRADED","degraded")],
+  ["RR-05 · failing + new MAC", C("RR-05","devices/RR-05.crt","02:1a:7c:00:00:55","HWID-RRS-5521","FAILING","failing")],
+  ["ECG-01 · compromised (replay)", C("ECG-01","devices/ECG-01.crt","02:1a:7c:00:00:01","HWID-ECG-7731","HEALTHY","replay")],
+  ["ECG-01 · clone (stolen cert)", C("ECG-01","devices/ECG-01.crt","02:1a:7c:00:00:01","HWID-XXX-0666","HEALTHY","normal")],
+];
+function renderScoringPick(){
+  $("#spPick").innerHTML = SP.map((s, i) => `<button class="btn sm" type="button" data-sp="${i}">${esc(s[0])}</button>`).join("")
+    + `<button class="btn sm primary" type="button" data-sp="-1">Use the inputs on the Evaluate tab</button>`;
+  $("#spNote").textContent = LIVE ? "computed by trust/explain.py" : "needs python3 web/server.py";
+  $("#spOut").innerHTML = `<div class="panel"><p class="muted">Pick a device above.</p></div>`;
+}
+async function runScoring(i){
+  if (!LIVE){ toast("The scoring trace needs the laptop server (python3 web/server.py)."); return; }
+  $$("#spPick button").forEach(b => b.classList.toggle("primary", +b.dataset.sp === i));
+  const body = i < 0 ? readClaim() : structuredClone(SP[i][1]);
+  let e; try { e = await post("/api/explain", body); } catch(err){ toast("Explain failed: " + err.message); return; }
+  refreshLog();
+  const tier = TIERS[e.decision], gateTxt = e.gate ? " · " + e.gate : "";
+  const head = `<div class="panel"><div class="panel-h"><h3>${esc(e.device_id)}${i >= 0 ? " · " + esc(SP[i][0].split(" · ")[1]) : ""}</h3>${chip(tier[0] + gateTxt, tier[1])}</div>
+    ${e.T != null ? contribBar(Object.fromEntries("CFHBR".split("").map(k => [k, e.contributions[k] / CFG.W[k]]))) + `<div class="formula">T = ${esc(e.T_formula)}</div>` : ""}
+    <ol class="steps">${e.rules.map(r => `<li class="pass"><span class="dot">→</span><div><div class="d">${esc(r)}</div></div></li>`).join("")}</ol></div>`;
+  const cards = e.steps.map(st => {
+    const sc = st.score != null ? `<span class="num">${Number(st.score).toFixed(3)} × ${st.weight.toFixed(2)} = ${(st.score * st.weight).toFixed(3)}</span>` : (st.pass ? chip("PASS","c-ok") : chip("REJECT","c-crit"));
+    const bar = st.score != null ? `<div class="track"><div class="fill ${scoreCls(st.score)}" style="width:${st.score * 100}%"></div></div>` : "";
+    return `<div class="factor"><div class="factor-h"><b>${st.key} · ${esc(st.title)}</b>${st.hard ? chip("HARD FAIL","c-crit") : ""}${sc}</div>${bar}
+      <div class="rules">${st.lines.map(esc).join("<br>")}</div></div>`;
+  }).join("");
+  $("#spOut").innerHTML = head + `<div class="panel"><div class="panel-h"><h3>Step by step</h3><span class="eyebrow">status → rule → score</span></div><div class="grid g2">${cards}</div></div>`;
+}
+
+/* ---------------- Threshold evidence (eval/run_evaluation.py) ---------------- */
+const pct = x => (x * 100).toFixed(1) + "%";
+let EVD = null;
+async function loadEvidence(force){
+  if (!LIVE){ $("#evdHead").textContent = "Needs the laptop server"; $("#evdStats").innerHTML = `<p class="muted">Run python3 eval/run_evaluation.py, then python3 web/server.py.</p>`; return; }
+  if (EVD && !force) return;
+  try { const r = await fetch("/api/evidence"); EVD = await r.json(); if (!r.ok) throw new Error(EVD.error); }
+  catch(e){ $("#evdHead").textContent = "No evaluation results yet"; $("#evdStats").innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
+  const s = EVD, e = s.engine, fb = s.factor_by_class, ts = s.tier_sweep;
+  $("#evdHead").textContent = `${s.attempts.toLocaleString()} attempts · ${s.per_class} per class · seed ${s.seed}`;
+  $("#evdStats").innerHTML = [["Decision accuracy", pct(e.accuracy), `strict ${pct(e.strict_accuracy)}`], ["Unsafe devices admitted", pct(e.unsafe_admitted), "failing, clone, forged, expired, revoked, unknown"],
+    ["Genuine devices blocked", pct(e.genuine_blocked), "legitimate, repaired, degraded"], ["Anomalies left at full trust", pct(e.anomaly_unmonitored), "degraded, compromised"],
+    ["Decision time", s.latency_ms.median.toFixed(2) + " ms", `median · p95 ${s.latency_ms.p95.toFixed(2)} ms`], ["Weights moved ±0.10", (() => { const v = Object.values(s.weight_sensitivity).flat().map(x => x[1]); return pct(Math.min(...v)) + " – " + pct(Math.max(...v)); })(), "accuracy range"]]
+    .map(x => `<div class="panel stat"><span class="eyebrow">${x[0]}</span><span class="big">${x[1]}</span><span class="muted" style="font-size:.78rem">${esc(x[2])}</span></div>`).join("");
+  const mm = (k, c) => `${fb[k][c].min.toFixed(2)}–${fb[k][c].max.toFixed(2)}`;
+  $("#evdWhy").innerHTML = [
+    ["FULL_TRUST", "0.80", `Legitimate devices score T ${mm("T","legitimate")}; identity attacks (clone, forged, expired, revoked) ${(() => { const cs = ["clone","forged","expired","revoked"]; return Math.min(...cs.map(c => fb.T[c].min)).toFixed(2) + "–" + Math.max(...cs.map(c => fb.T[c].max)).toFixed(2); })()}, blocked by the identity gate whatever T says. Accuracy stays at or above 99.5% for any value from ${ts.best.full_range[0]} to ${ts.best.full_range[1]}, so 0.80 sits in the middle of a stable band, not on a knife edge.`],
+    ["CONDITIONAL", "0.60", `Hard failures are handled by the gates, so this cut-off separates devices with several soft problems at once. Any value from ${ts.best.cond_range[0]} to ${ts.best.cond_range[1]} gives the same accuracy; 0.60 (TAF) is kept.`],
+    ["Health floor", "0.35", `Failing devices score H ${mm("H","failing")}; degraded devices H ${mm("H","degraded")}. 0.35 sits in the empty gap. With C = F = 1 a device never scores T below 0.55 + 0.10R, so without this floor no failing device could be blocked.`],
+    ["Behaviour downgrade", "B < 0.70 or a check at 0", `Normal traffic always scores B = 1.00. Compromised streams score B ${mm("B","compromised")}; a single total failure (flood, 3× payloads) only brings B to 0.75–0.80, which is why a check at 0 also triggers.`],
+    ["Weights", "0.30 / 0.25 / 0.20 / 0.15 / 0.10", `Moving any one weight by ±0.10 (others rescaled) keeps accuracy between ${(() => { const v = Object.values(s.weight_sensitivity).flat().map(x => x[1]); return pct(Math.min(...v)) + " and " + pct(Math.max(...v)); })()} (Figure 4).`],
+  ].map(r => `<tr><td><b>${r[0]}</b></td><td class="n mono">${r[1]}</td><td>${esc(r[2])}</td></tr>`).join("");
+  $("#evdBase").innerHTML = Object.entries(s.baselines).map(([n, m], i, a) => `<tr${i === a.length - 1 ? ' style="font-weight:600"' : ""}><td>${esc(n)}</td><td class="n">${pct(m.accuracy)}</td><td class="n">${pct(m.unsafe_admitted)}</td><td class="n">${pct(m.genuine_blocked)}</td><td class="n">${pct(m.anomaly_unmonitored)}</td></tr>`).join("");
+  $("#evdConf").innerHTML = Object.entries(s.confusion).map(([c, row]) => `<tr><td>${esc(c)}</td><td>${s.accept[c].map(t => tierChip(t)).join(" ")}</td>${["FULL_TRUST","CONDITIONAL","BLOCKED","REJECTED"].map(t => `<td class="n${s.accept[c].includes(t) ? "" : (row[t] ? " lo" : "")}">${row[t] || "·"}</td>`).join("")}</tr>`).join("");
+  const figs = [["fig1_T_by_class","Where each device status lands on T"],["fig2_tier_threshold_sweep","Accuracy for every pair of tier thresholds"],["fig7_H_by_class","Health H by status, with the health floor"],["fig8_B_by_class","Behaviour B by status, with the downgrade line"],
+    ["fig3_baselines","Full engine against simpler approaches"],["fig4_weight_sensitivity","Accuracy when a weight is moved"],["fig5_subthreshold_sensitivity","Accuracy when a factor cut-off is moved"],["fig6_latency","Decision time per attempt"]];
+  const v = Date.now();
+  $("#evdFigs").innerHTML = figs.map(([f, t]) => `<div class="panel"><div class="panel-h"><h3>${t}</h3></div><a href="/eval/${f}.png" target="_blank"><img src="/eval/${f}.png?v=${v}" alt="${t}" style="width:100%;height:auto;border-radius:6px;background:#fff"></a></div>`).join("");
+}
+async function rerunEvidence(){
+  if (!LIVE){ toast("Needs the laptop server (python3 web/server.py)."); return; }
+  const b = $("#evdRun"); b.disabled = true; $("#evdStat").textContent = "running… about 30 s";
+  try { const r = await post("/api/evidence"); $("#evdStat").textContent = r.ok ? "done" : "failed"; EVD = null; await loadEvidence(true); }
+  catch(e){ toast("Evaluation failed: " + e.message); $("#evdStat").textContent = ""; }
+  finally { b.disabled = false; }
+}
+
 /* ---------------- navigation and wiring ---------------- */
-const VIEWS = ["overview","pki","adl","evaluate","scenarios","clone","log","tests"];
+const VIEWS = ["overview","pki","adl","evaluate","scenarios","clone","log","scoring","evidence","tests"];
 function go(v){
   if (!VIEWS.includes(v)) v = "overview";
   VIEWS.forEach(x => $("#v-" + x).hidden = x !== v);
   $$(".tab").forEach(t => t.setAttribute("aria-selected", t.dataset.v === v ? "true" : "false"));
   try { history.replaceState(null, "", "#" + v); } catch(e){}
   if (v === "log") refreshLog();
+  if (v === "evidence") loadEvidence();
+  if (v === "scoring" && !$("#spOut").innerHTML) renderScoringPick();
   window.scrollTo({top:0});
 }
 async function refreshStatus(){ STATUS = await E.status(); renderPKI(); renderADL(); }
@@ -914,6 +1031,8 @@ document.addEventListener("click", async e => {
   if (t.id === "clAll") return showClone(6);
   if (t.dataset.lf){ logFilter = t.dataset.lf; return refreshLog(); }
   if (t.id === "tsRun") return runTests();
+  if (t.dataset.sp != null) return runScoring(+t.dataset.sp);
+  if (t.id === "evdRun") return rerunEvidence();
   if (t.id === "resetBtn"){ await E.reset(); await refreshStatus(); scResults = []; renderScenarioRows([]); $("#scStat").textContent = ""; $("#scSummary").innerHTML = ""; $("#d1Body").innerHTML = ""; $("#clSteps").innerHTML = ""; $("#clNext").disabled = $("#clAll").disabled = true; $("#evResult").innerHTML = `<h3>Decision</h3><p class="muted">Press Evaluate connection.</p>`; $("#evFactors").hidden = true; refreshLog(); toast("Device list rebuilt and decision log cleared"); }
 });
 document.addEventListener("input", e => {

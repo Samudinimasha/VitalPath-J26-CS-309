@@ -21,11 +21,16 @@ API
     POST /api/evaluate   one connection attempt -> TrustDecision + factor detail
                          body.stream = telemetry mode for B (normal, degraded,
                          failing, flood, replay, impersonation, inflated, none)
+    POST /api/explain    same body as /api/evaluate -> step-by-step scoring trace
+                         (status -> rule -> sub-score -> factor -> T -> gates)
     POST /api/cert       ADL gate + Certificate factor only (demo_day1.py)
     GET  /api/log        latest rows of trust_decisions
     POST /api/device     set a device's ADL status (active | suspended)
     POST /api/reset      rebuild the ADL and clear the decision log
     POST /api/tests      run the unit test suite and return the results
+    GET  /api/evidence   eval/results/summary.json (threshold evidence)
+    GET  /eval/<fig>.png the evaluation charts
+    POST /api/evidence   re-run eval/run_evaluation.py (about 30 s)
 """
 import json
 import re
@@ -46,6 +51,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID   # noqa: E402
 
 from trust.behaviour_factor import evaluate_behaviour           # noqa: E402
 from trust.engine import DeviceClaim                             # noqa: E402
+from trust.explain import explain                                # noqa: E402
 from trust.fingerprint_factor import evaluate_fingerprint        # noqa: E402
 from trust.health_factor import HealthReport, evaluate_health    # noqa: E402
 from trust.reputation_factor import compute_reputation           # noqa: E402
@@ -55,6 +61,7 @@ from trust.telemetry import MODES, generate_stream, profile_for  # noqa: E402
 PKI = ROOT / "pki" / "out"
 DB = ROOT / "data" / "web_demo.db"
 PAGE = Path(__file__).resolve().parent / "index.html"
+EVAL = ROOT / "eval" / "results"
 PORT = 8000
 
 # Same registered fleet as demo.py (ambulance AMB-CMB-07): see trust/simulation.py
@@ -147,8 +154,8 @@ def status():
     }
 
 
-def evaluate(body):
-    reg, val, engine = state["registry"], state["validator"], state["engine"]
+def build_claim(body):
+    """Turn the page's JSON into a DeviceClaim (shared by evaluate and explain)."""
     rel = body.get("cert_file")
     if rel not in CERT_FILES:
         raise ValueError("unknown certificate file")
@@ -165,6 +172,17 @@ def evaluate(body):
         device_id, profile_for(device_id), 60, stream, seed=state["seed"])
     claim = DeviceClaim(device_id, cert_pem, body.get("mac") or None,
                         body.get("hw") or None, health, packets)
+    return claim, cert_pem, health, packets, stream
+
+
+def explain_claim(body):
+    claim, *_ = build_claim(body)
+    return explain(state["engine"], claim)     # also logs the decision, like evaluate
+
+
+def evaluate(body):
+    reg, val, engine = state["registry"], state["validator"], state["engine"]
+    claim, cert_pem, health, packets, stream = build_claim(body)
 
     # Per-factor detail for the page (same functions the engine calls)
     detail = None
@@ -258,6 +276,14 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if self.path in ("/", "/index.html") or self.path.startswith("/#"):
                 return self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
+            m = re.fullmatch(r"/eval/(fig\d_[a-zA-Z_]+\.png)", self.path.split("?")[0])
+            if m and (EVAL / m.group(1)).is_file():
+                return self._send(200, (EVAL / m.group(1)).read_bytes(), "image/png")
+            if self.path == "/api/evidence":
+                f = EVAL / "summary.json"
+                if not f.is_file():
+                    return self._send(404, {"error": "no evaluation yet: run python3 eval/run_evaluation.py"})
+                return self._send(200, f.read_bytes())
             with lock:
                 if self.path == "/api/status":
                     return self._send(200, status())
@@ -272,9 +298,16 @@ class Handler(BaseHTTPRequestHandler):
             body = self._body()
             if self.path == "/api/tests":
                 return self._send(200, run_tests())
+            if self.path == "/api/evidence":
+                out = subprocess.run([sys.executable, "eval/run_evaluation.py"], cwd=ROOT,
+                                     capture_output=True, text=True, timeout=600)
+                return self._send(200 if out.returncode == 0 else 500,
+                                  {"ok": out.returncode == 0, "log": (out.stdout + out.stderr)[-3000:]})
             with lock:
                 if self.path == "/api/evaluate":
                     return self._send(200, evaluate(body))
+                if self.path == "/api/explain":
+                    return self._send(200, explain_claim(body))
                 if self.path == "/api/cert":
                     return self._send(200, cert_only(body))
                 if self.path == "/api/device":

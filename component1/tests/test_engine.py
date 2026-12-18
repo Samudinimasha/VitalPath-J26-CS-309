@@ -147,16 +147,19 @@ class TestEngine(Base):
         self.assertEqual(d.recheck_after_s, config.RECHECK_INTERVAL_S["CONDITIONAL"])
 
     def test_low_score_blocked_with_alert(self):
-        # failing device with a poor recent track record (three blocked hours)
+        # Several soft problems at once: expiring cert, changed MAC, weak (but above
+        # the floor) health, failing stream and a poor track record. No gate fires;
+        # the score itself falls below 0.60.
         now = datetime.now(timezone.utc)
         for h in (2, 3, 4):
             self.reg.conn.execute(
                 "INSERT INTO trust_decisions (ts, device_id, tier) VALUES (?,?,?)",
                 ((now - timedelta(hours=h)).isoformat(timespec="seconds"), "RR-05", "BLOCKED"))
         d = self.engine.evaluate(self.claim("RR-05", mac="02:1a:7c:00:00:55",
-                                            health=HealthReport(8, 0.09, "1.9.0", 240),
-                                            mode="degraded"))
+                                            health=HealthReport(15, 0.05, "1.9.0", 120),
+                                            mode="failing"))
         self.assertLess(d.factors["R"], 0.5)
+        self.assertGreaterEqual(d.factors["H"], config.H_FLOOR)
         self.assertEqual(d.tier, "BLOCKED")
         self.assertIsNone(d.gate)          # blocked by score, not by a gate
         self.assertTrue(d.alert)
@@ -187,6 +190,16 @@ class TestEngine(Base):
     def test_missing_health_report_scores_zero(self):
         d = self.engine.evaluate(self.claim(health=None))
         self.assertEqual(d.factors["H"], 0.0)
+        self.assertEqual((d.tier, d.gate), ("BLOCKED", "HEALTH"))   # below the health floor
+
+    # A genuine, correctly identified but failing device: T alone stays above 0.60
+    # (identity is perfect), so the health floor is what blocks it.
+    def test_failing_device_blocked_by_health_floor(self):
+        d = self.engine.evaluate(self.claim("SPO2-02", health=HealthReport(5, 0.12, "1.9.0", 350),
+                                            mode="failing"))
+        self.assertIn(d.score_tier, ("CONDITIONAL", "FULL_TRUST"))
+        self.assertEqual((d.tier, d.gate), ("BLOCKED", "HEALTH"))
+        self.assertTrue(d.alert)
 
     # Valid credentials and health, but an anomalous stream: the formula alone
     # says FULL_TRUST, the behaviour downgrade caps it at CONDITIONAL.

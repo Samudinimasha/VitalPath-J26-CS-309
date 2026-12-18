@@ -51,6 +51,8 @@ class ReputationResult:
     score: float
     buckets: int = 0
     reasons: list = field(default_factory=list)
+    counts: dict = field(default_factory=dict)     # hours per outcome
+    uncapped: float | None = None                  # R before the incident cap
 
 
 def _outcome(tier: str, gate: str | None) -> str:
@@ -91,6 +93,7 @@ def compute_reputation(conn, device_id: str, now: datetime) -> ReputationResult:
             last_gate = t
 
     score = num / den
+    uncapped = score
     reasons = []
     if not buckets:
         reasons.append(f"NO_HISTORY: prior {config.R_PRIOR}")
@@ -103,4 +106,4 @@ def compute_reputation(conn, device_id: str, now: datetime) -> ReputationResult:
                 score = config.R_INCIDENT_CAP
             reasons.append(f"RECENT_IDENTITY_INCIDENT {hours:.1f}h ago: "
                            f"R capped at {config.R_INCIDENT_CAP}")
-    return ReputationResult(round(score, 4), len(buckets), reasons)
+    return ReputationResult(round(score, 4), len(buckets), reasons, counts, round(uncapped, 4))

@@ -36,6 +36,13 @@ MIN_FIRMWARE = "2.1.0"       # firmware older than this scores FIRMWARE_OUTDATED
 FIRMWARE_OUTDATED = 0.40
 HEARTBEAT_OK_S = 30          # last heartbeat within 30 s scores 1.0
 HEARTBEAT_DEAD_S = 300       # 5 min silence scores 0.0
+# Health floor: with valid identity (C = F = 1) a device scores at least
+# 0.55 + 0.10R even when H = B = 0, so the 0.60 tier can never block a
+# genuine but failing device. Below this H the device is BLOCKED (gate HEALTH):
+# its readings are not reliable enough to reach clinicians. Chosen from the
+# evaluation: failing devices score H <= 0.30, degraded ones H >= 0.49
+# (eval/results, Figure 1). A missing health report (H = 0) is also blocked.
+H_FLOOR = 0.35
 
 # ---- Behavioural consistency factor (B) ----
 B_WEIGHTS = {"rate": 0.25, "jitter": 0.15, "payload": 0.20, "sequence": 0.20, "schema": 0.20}
