@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 from . import config
 
 
+# The status report a device sends periodically (the input to this factor).
 @dataclass
 class HealthReport:
     battery_pct: float
@@ -27,6 +28,7 @@ class HealthReport:
     heartbeat_age_s: float        # seconds since last heartbeat
 
 
+# The output: overall H score, each sub-score in `parts`, and explanations.
 @dataclass
 class HealthResult:
     score: float
@@ -35,30 +37,42 @@ class HealthResult:
 
 
 def _version(v: str) -> tuple:
+    # "2.10.0" -> (2, 10, 0). Tuples compare number by number, so
+    # (2, 10, 0) > (2, 1, 0), which a plain string comparison would get wrong.
     return tuple(int(x) for x in v.split("."))
 
 
 def _battery(pct: float) -> float:
+    # 50% or more: full marks.
     if pct >= config.BATTERY_OK_PCT:
         return 1.0
+    # 20%-50%: scale linearly from 0.5 (at 20%) up to 1.0 (at 50%).
     if pct >= config.BATTERY_LOW_PCT:
         span = config.BATTERY_OK_PCT - config.BATTERY_LOW_PCT
         return 0.5 + 0.5 * (pct - config.BATTERY_LOW_PCT) / span
+    # Below 20%: scale linearly from 0.0 (at 0%) up to 0.5 (at 20%).
     return max(0.0, 0.5 * pct / config.BATTERY_LOW_PCT)
 
 
 def evaluate_health(r: HealthReport) -> HealthResult:
+    # Work out each of the four sub-scores (each 0.0-1.0).
     parts = {
         "battery": _battery(r.battery_pct),
+        # 0% errors -> 1.0, falling in a straight line to 0.0 at 10% errors.
         "sensor_errors": max(0.0, 1 - r.sensor_error_rate / config.SENSOR_ERROR_MAX),
+        # Up to date -> 1.0, older than the minimum version -> 0.4.
         "firmware": 1.0 if _version(r.firmware_version) >= _version(config.MIN_FIRMWARE)
         else config.FIRMWARE_OUTDATED,
+        # Heard from within 30 s -> 1.0; after that it falls in a straight line
+        # to 0.0 at 300 s of silence.
         "heartbeat": 1.0 if r.heartbeat_age_s <= config.HEARTBEAT_OK_S else max(
             0.0, 1 - (r.heartbeat_age_s - config.HEARTBEAT_OK_S)
             / (config.HEARTBEAT_DEAD_S - config.HEARTBEAT_OK_S)),
     }
+    # Combine the sub-scores using the H_WEIGHTS from config.py.
     score = sum(config.H_WEIGHTS[k] * v for k, v in parts.items())
 
+    # Explain every sub-score that isn't perfect.
     reasons = []
     if parts["battery"] < 1:
         reasons.append(f"LOW_BATTERY {r.battery_pct:.0f}%")
@@ -68,4 +82,5 @@ def evaluate_health(r: HealthReport) -> HealthResult:
         reasons.append(f"FIRMWARE_OUTDATED {r.firmware_version} < {config.MIN_FIRMWARE}")
     if parts["heartbeat"] < 1:
         reasons.append(f"STALE_HEARTBEAT {r.heartbeat_age_s:.0f}s")
+    # If nothing was wrong, report "HEALTHY".
     return HealthResult(round(score, 4), parts, reasons or ["HEALTHY"])

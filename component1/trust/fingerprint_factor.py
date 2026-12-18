@@ -31,13 +31,18 @@ from .registry import DeviceRecord, DeviceRegistry
 
 
 def _digest(value: str) -> bytes:
+    # Normalise (trim spaces, lowercase) and hash the value, so
+    # "02:1A:..." and "02:1a:..." are treated as the same.
     return hashlib.sha256(value.strip().lower().encode()).digest()
 
 
 def _same(a: str, b: str) -> bool:
+    # Compare the two hashes in constant time, so an attacker can't learn
+    # how many characters matched from how long the comparison took.
     return hmac.compare_digest(_digest(a), _digest(b))
 
 
+# What evaluate_fingerprint returns.
 @dataclass
 class FingerprintResult:
     score: float
@@ -48,14 +53,17 @@ class FingerprintResult:
 
 def evaluate_fingerprint(record: DeviceRecord, mac: str | None, hardware_id: str | None,
                          registry: DeviceRegistry | None = None) -> FingerprintResult:
+    # The device didn't send its MAC or hardware ID at all -> hard fail.
     if not mac or not hardware_id:
         return FingerprintResult(0.0, True, {"presented": False},
                                  ["NO_FINGERPRINT: MAC or hardware ID missing"])
 
+    # Compare what the device presented now with what was registered.
     checks = {"presented": True,
               "hwid_match": _same(hardware_id, record.hardware_id),
               "mac_match": _same(mac, record.mac_address)}
 
+    # Different hardware ID = different physical device = clone -> hard fail.
     if not checks["hwid_match"]:
         reasons = [f"HWID_MISMATCH: presented '{hardware_id}', registered "
                    f"'{record.hardware_id}' - CLONE SUSPECTED"]
@@ -66,9 +74,12 @@ def evaluate_fingerprint(record: DeviceRecord, mac: str | None, hardware_id: str
                 reasons.append(f"HWID belongs to registered device {other.device_id}")
         return FingerprintResult(0.0, True, checks, reasons)
 
+    # Same hardware, new MAC: probably a repaired network card. Reduce the score
+    # but don't block.
     if not checks["mac_match"]:
         return FingerprintResult(config.F_MAC_CHANGED, False, checks,
                                  [f"MAC_CHANGED: presented {mac.lower()}, registered "
                                   f"{record.mac_address} - re-registration needed"])
 
+    # Both match: same physical device that was registered.
     return FingerprintResult(1.0, False, checks, ["FINGERPRINT_MATCH"])

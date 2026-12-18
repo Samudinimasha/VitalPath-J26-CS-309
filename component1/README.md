@@ -15,8 +15,11 @@ Trusted Device Score: `T = 0.30C + 0.25F + 0.20H + 0.15B + 0.10R`
 | **F** Fingerprint match (hardware ID + MAC) | Done |
 | **H** Device health (battery, sensor errors, firmware, heartbeat) | Done (rule-based) |
 | Scoring engine, three tiers, monitoring flags, alerts, decision log | Done |
-| **B** Behavioural consistency vs transmission baseline | Provisional input; PP2 |
-| **R** Historical reputation from decision log | Provisional input; PP2 |
+| **B** Behavioural consistency vs enrolled transmission baseline | Done |
+| **R** Historical reputation from the decision log (decay-weighted) | Done |
+| Behaviour downgrade (B < 0.70 or a failed B check caps at CONDITIONAL) | Done |
+| Demo website on the real engine (`web/server.py`), computed B and R | Done |
+| Shared scenario simulator (fleet, 7-day history, 13 TAF scenarios) | Done |
 
 ## Run (WSL2 Ubuntu)
 
@@ -24,8 +27,9 @@ Trusted Device Score: `T = 0.30C + 0.25F + 0.20H + 0.15B + 0.10R`
 python3 -m venv .venv && source .venv/bin/activate
 pip install -r requirements.txt
 bash pki/setup_ca.sh                       # build CA, certs, CRL, attacker certs
-python3 demo.py                            # full pipeline, 10 scenarios
-python3 -m unittest discover -s tests -v   # 33 tests
+python3 demo.py                            # full pipeline, 13 scenarios
+python3 -m unittest discover -s tests -v   # 57 tests
+python3 web/server.py                      # demo website -> http://localhost:8000
 ```
 
 ## Layout
@@ -37,10 +41,15 @@ trust/registry.py            Authorised Device List (SQLite), pre-scoring gate
 trust/cert_factor.py         C - certificate validity
 trust/fingerprint_factor.py  F - hardware ID + MAC match
 trust/health_factor.py       H - device health status
-trust/engine.py              T, identity gates, tiers, alerts, decision log
-demo.py                      Full scenario demo (legitimate / degraded / cloned)
+trust/behaviour_factor.py    B - recent telemetry vs enrolled baseline
+trust/reputation_factor.py   R - decay-weighted history from trust_decisions
+trust/telemetry.py           Packet model + synthetic stream generator (7 modes)
+trust/engine.py              T, identity gates, behaviour downgrade, tiers, log
+trust/simulation.py          Fleet, enrolment, 7-day history, TAF scenarios
+demo.py                      Full scenario demo (legitimate / degraded / compromised / cloned)
 demo_day1.py                 Certificate-factor-only demo
-tests/                       33 unit tests
+web/server.py, web/index.html  Demo website (live Python engine, or browser copy offline)
+tests/                       57 unit tests
 ```
 
 ## Design decision: identity gates
@@ -60,5 +69,40 @@ Softer problems stay inside the weighted score and produce the graduated
 behaviour: certificate near expiry (C = 0.75), MAC changed after repair
 (F = 0.60), and degraded health, behaviour or reputation. T is still
 computed and logged for gated devices for evaluation.
+
+## B - behavioural consistency
+
+Component 1 never reads clinical values (that is Component 3). B looks
+only at *how* a device transmits, compared with the baseline learned for
+that device at enrolment:
+
+| Sub-score | Weight | Catches |
+|---|---|---|
+| rate - mean packet interval vs baseline | 0.25 | flooding, a different device type |
+| jitter - timing irregularity vs baseline | 0.15 | failing hardware, unstable link |
+| payload - packets outside size band (mean +/- 4 sd) | 0.20 | injected data, wrong device type |
+| sequence - gaps (lenient) and reused sequence numbers (strict) | 0.20 | dropouts, replayed packets |
+| schema - packets with fields this device never sends | 0.20 | impersonation |
+
+The baseline only adapts slowly (EWMA, alpha 0.05) and only from FULL_TRUST
+windows with B >= 0.90, so an attacker cannot poison it.
+
+**Behaviour downgrade.** B is only 15% of T, so a device with B = 0 but
+perfect C, F, H still reaches T = 0.85. If B < 0.70, or any one of the five
+checks fails completely (a 5x flood, 3x payloads), the device is capped at
+CONDITIONAL (monitoring, 60 s recheck). It is never blocked on B alone,
+because a poor 5G link can also disturb timing.
+
+Measured over 200 windows per device type and stream mode: normal traffic is
+never downgraded (0 of 1,000); degraded 96-100%, failing 100%, flood 100%,
+replay 98-100%, impersonation 100%, inflated 100%.
+
+## R - historical reputation
+
+Built from the engine's own `trust_decisions` log (last 30 days):
+worst outcome per 1-hour bucket (so 5-minute rechecks don't flood it),
+severity-weighted (an identity-gate event = 24 good hours), half-life
+3 days, prior 0.80 for new devices. For 24 h after a clone / forged-cert
+attempt on an ID, R is capped at 0.50: its credentials may be stolen.
 
 `pki/out/` contains private keys for test devices only. It is git-ignored.

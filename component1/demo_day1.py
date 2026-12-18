@@ -37,6 +37,7 @@ ATTEMPTS = [
 
 
 def main():
+    # Fresh database, then register the whole fleet.
     DB.parent.mkdir(exist_ok=True)
     DB.unlink(missing_ok=True)
     reg = DeviceRegistry(DB)
@@ -50,11 +51,14 @@ def main():
     print(f"{'Device':<9} {'Scenario':<29} {'ADL gate':<9} {'C':>5}  Outcome / reason")
     print("-" * 100)
     for claimed, cert_path, scenario in ATTEMPTS:
+        # Gate first: unregistered devices are rejected and never scored.
         ok, gate_reason = reg.is_authorised(claimed)
         if not ok:
             print(f"{claimed:<9} {scenario:<29} {'REJECT':<9} {'-':>5}  "
                   f"BLOCKED pre-scoring: {gate_reason}")
             continue
+        # Registered: check the certificate and show C and the reasons.
+        # (This demo covers only C; the full pipeline is in demo.py.)
         res = validator.evaluate(cert_path.read_bytes(), claimed, reg.lookup(claimed))
         outcome = "HARD FAIL -> BLOCK" if res.hard_fail else "pass to scoring"
         print(f"{claimed:<9} {scenario:<29} {'PASS':<9} {res.score:>5.2f}  "

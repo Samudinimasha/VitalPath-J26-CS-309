@@ -3,9 +3,13 @@ VitalPath Component 1 - demonstration website backend.
 
 Serves web/index.html and exposes the REAL Component 1 engine
 (trust/registry.py, cert_factor.py, fingerprint_factor.py,
-health_factor.py, engine.py) as a small JSON API, so every decision
-shown in the browser is made by the Python TrustEngine and written to
-the trust_decisions table.
+health_factor.py, behaviour_factor.py, reputation_factor.py, engine.py)
+as a small JSON API, so every decision shown in the browser is made by
+the Python TrustEngine and written to the trust_decisions table.
+
+On start (and on Reset) the fleet is registered, each device's
+transmission baseline is enrolled, and one week of hourly history is
+replayed so the Reputation factor (R) has a track record.
 
 Standard library only (no new dependencies).
 
@@ -15,6 +19,8 @@ Standard library only (no new dependencies).
 API
     GET  /api/status     engine info, PKI certificates, Authorised Device List
     POST /api/evaluate   one connection attempt -> TrustDecision + factor detail
+                         body.stream = telemetry mode for B (normal, degraded,
+                         failing, flood, replay, impersonation, inflated, none)
     POST /api/cert       ADL gate + Certificate factor only (demo_day1.py)
     GET  /api/log        latest rows of trust_decisions
     POST /api/device     set a device's ADL status (active | suspended)
@@ -26,6 +32,7 @@ import re
 import subprocess
 import sys
 from dataclasses import asdict
+from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from threading import Lock
@@ -37,25 +44,21 @@ from cryptography import x509                                    # noqa: E402
 from cryptography.hazmat.primitives import hashes                # noqa: E402
 from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID   # noqa: E402
 
-from trust.cert_factor import CertificateValidator               # noqa: E402
-from trust.engine import DeviceClaim, TrustEngine                # noqa: E402
+from trust.behaviour_factor import evaluate_behaviour           # noqa: E402
+from trust.engine import DeviceClaim                             # noqa: E402
 from trust.fingerprint_factor import evaluate_fingerprint        # noqa: E402
 from trust.health_factor import HealthReport, evaluate_health    # noqa: E402
-from trust.registry import DeviceRegistry                        # noqa: E402
+from trust.reputation_factor import compute_reputation           # noqa: E402
+from trust.simulation import FLEET, build_engine, simulate_history  # noqa: E402
+from trust.telemetry import MODES, generate_stream, profile_for  # noqa: E402
 
 PKI = ROOT / "pki" / "out"
 DB = ROOT / "data" / "web_demo.db"
 PAGE = Path(__file__).resolve().parent / "index.html"
 PORT = 8000
 
-# Same registered fleet as demo.py (ambulance AMB-CMB-07)
-FLEET = [
-    ("ECG-01",  "ECG monitor",       "02:1a:7c:00:00:01", "HWID-ECG-7731"),
-    ("SPO2-02", "Pulse oximeter",    "02:1a:7c:00:00:02", "HWID-SPO-2214"),
-    ("BP-03",   "NIBP cuff",         "02:1a:7c:00:00:03", "HWID-NBP-9902"),
-    ("HR-04",   "Heart-rate sensor", "02:1a:7c:00:00:04", "HWID-HRS-4410"),
-    ("RR-05",   "Resp. rate sensor", "02:1a:7c:00:00:05", "HWID-RRS-5521"),
-]
+# Same registered fleet as demo.py (ambulance AMB-CMB-07): see trust/simulation.py
+HISTORY_DAYS = 7
 # Certificates the page may present. Only these files can be chosen.
 CERT_FILES = {
     "devices/ECG-01.crt": "device", "devices/SPO2-02.crt": "device",
@@ -69,16 +72,14 @@ state = {}
 
 
 def build():
-    """(Re)create the ADL and engine exactly as demo.py does."""
-    DB.parent.mkdir(exist_ok=True)
+    """(Re)create the ADL, baselines and a week of history exactly as demo.py does."""
     if "registry" in state:
         state["registry"].conn.close()
-    DB.unlink(missing_ok=True)
-    reg = DeviceRegistry(DB)
-    for dev_id, dev_type, mac, hwid in FLEET:
-        reg.register(dev_id, dev_type, "AMB-CMB-07", PKI / f"devices/{dev_id}.crt", mac, hwid)
-    validator = CertificateValidator(PKI / "ca/root_ca.crt", PKI / "ca/root_ca.crl")
-    state.update(registry=reg, validator=validator, engine=TrustEngine(reg, validator))
+    engine = build_engine(DB)                  # register fleet + enrol baselines
+    simulate_history(engine, days=HISTORY_DAYS)
+    n = engine.registry.conn.execute("SELECT MAX(id) FROM trust_decisions").fetchone()[0]
+    state.update(registry=engine.registry, validator=engine.validator, engine=engine,
+                 history_until=n or 0, seed=1000)
 
 
 def cert_info(rel, role):
@@ -138,6 +139,11 @@ def status():
         "crl_count": len(list(crl)) if crl else 0,
         "certs": certs,
         "adl": [asdict(r) for r in reg.all()],
+        "baselines": {r.device_id: state["engine"].baselines.as_dict(r.device_id)
+                      for r in reg.all()},
+        "history_days": HISTORY_DAYS,
+        "history_decisions": state["history_until"],
+        "modes": list(MODES),
     }
 
 
@@ -150,9 +156,15 @@ def evaluate(body):
     h = body.get("health")
     health = None if h is None else HealthReport(
         float(h["battery"]), float(h["err"]), str(h["fw"]), float(h["hb"]))
-    claim = DeviceClaim(str(body["device_id"]), cert_pem, body.get("mac") or None,
-                        body.get("hw") or None, health,
-                        behaviour=float(body.get("B", 1)), reputation=float(body.get("R", 1)))
+    device_id = str(body["device_id"])
+    stream = body.get("stream", "normal")
+    if stream not in (*MODES, "none"):
+        raise ValueError("unknown telemetry stream mode")
+    state["seed"] += 1                         # a fresh, reproducible window each time
+    packets = None if stream == "none" else generate_stream(
+        device_id, profile_for(device_id), 60, stream, seed=state["seed"])
+    claim = DeviceClaim(device_id, cert_pem, body.get("mac") or None,
+                        body.get("hw") or None, health, packets)
 
     # Per-factor detail for the page (same functions the engine calls)
     detail = None
@@ -161,12 +173,18 @@ def evaluate(body):
         c = val.evaluate(cert_pem, claim.device_id, record)
         f = evaluate_fingerprint(record, claim.mac, claim.hardware_id, reg)
         hr = evaluate_health(health) if health else None
+        base = engine.baselines.get(claim.device_id)
+        b = evaluate_behaviour(base, packets)
+        r = compute_reputation(reg.conn, claim.device_id, datetime.now(timezone.utc))
         detail = {
             "c": {"score": c.score, "hard": c.hard_fail, "checks": c.checks,
                   "reasons": c.reasons, "days_to_expiry": c.days_to_expiry},
             "f": {"score": f.score, "hard": f.hard_fail, "checks": f.checks, "reasons": f.reasons},
             "h": ({"score": hr.score, "parts": hr.parts, "reasons": hr.reasons}
                   if hr else {"score": 0.0, "parts": None, "reasons": ["NO_HEALTH_REPORT"]}),
+            "b": {"score": b.score, "parts": b.parts, "reasons": b.reasons, "stream": stream,
+                  "packets": len(packets or []), "baseline": asdict(base) if base else None},
+            "r": {"score": r.score, "buckets": r.buckets, "reasons": r.reasons},
         }
 
     d = engine.evaluate(claim)            # the real decision, logged to SQLite
@@ -190,9 +208,11 @@ def cert_only(body):
 
 
 def decision_log(limit=200):
+    """Decisions made on this page (the simulated week of history is left out)."""
     rows = state["registry"].conn.execute(
         "SELECT id, ts, device_id, tier, T, C, F, H, B, R, gate, reasons "
-        "FROM trust_decisions ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+        "FROM trust_decisions WHERE id > ? ORDER BY id DESC LIMIT ?",
+        (state["history_until"], limit)).fetchall()
     return [dict(r) | {"reasons": json.loads(r["reasons"] or "[]")} for r in rows]
 
 
